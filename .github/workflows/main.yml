@@ -111,7 +111,7 @@ jobs:
           exit-code: 1
 
 
-  opa:
+  p4-opa:
     needs: p3-trivy-static-scanning
     runs-on: ubuntu-latest
     container: openpolicyagent/conftest:latest
@@ -135,10 +135,10 @@ jobs:
       - name: Instalar Checkov
         run: pip install checkov
 
-      - name: Run Checkov (JSON, never blocks)
+      - name: Run Checkov 
         run: checkov -d terraform --framework terraform --output json --soft-fail > checkov-full.json
 
-      - name: Run Trivy (JSON, never blocks)
+      - name: Run Trivy 
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
@@ -147,7 +147,7 @@ jobs:
           output: trivy.json
           exit-code: 0
 
-      - name: Run Conftest (JSON, never blocks)
+      - name: Run Conftest
         run: |
           docker run --rm -v "$PWD":/project -w /project openpolicyagent/conftest \
             test -p policy terraform --output json > conftest.json || true
