@@ -150,7 +150,7 @@ jobs:
       - name: Run Conftest (JSON, never blocks)
         run: |
           docker run --rm -v "$PWD":/project -w /project openpolicyagent/conftest \
-            test -p policy terraform --output json > conftest.json || true
+            test -p policy terraform --output json > conftest-results.json || true
 
       - name: Generate review report
         run: |
@@ -179,7 +179,7 @@ jobs:
             echo ""
             echo "| Type | Message |"
             echo "|---|---|"
-            jq -r '.[]? | (.failures[]? | "| FAIL | \(.msg) |"), (.warnings[]? | "| WARN | \(.msg) |")' conftest.json
+            jq -r '.[]? | (.failures[]? | "| FAIL | \(.msg) |"), (.warnings[]? | "| WARN | \(.msg) |")' conftest-results.json
             echo ""
 
             echo "## 2. Suppressions "
@@ -207,7 +207,7 @@ jobs:
             review-report.md
             checkov-full.json
             trivy.json
-            conftest.json
+            conftest-results.json
       - name: Publicar el report a la PR
         if: github.event_name == 'pull_request'
         env:
