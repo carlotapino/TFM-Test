@@ -15,10 +15,10 @@ resource "aws_security_group" "test" {
 
   ingress {
     description = "SSH desde la red interna"
-    from_port   = 22
+    from_port   = 1 - 65535
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["10.0.45.0/24"]
+    cidr_blocks = ["10.0.0.0/16"]
   }
 }
 
