@@ -122,7 +122,7 @@ resource "aws_s3_bucket" "logs" {
   #checkov:skip=CKV_AWS_145:Los logs de acceso de S3 solo admiten cifrado SSE-S3 (AES256), no KMS
   #trivy:ignore:AVD-AWS-0089: bucket de destino de logs, no se registra a sí mismo
   #trivy:ignore:AVD-AWS-0132
-  bucket = "mi-bucket-de-prueba-12345-logs"
+  bucket = "mi-bucket-de-prueba-123-logs"
   tags = {
     Owner = "mi-nombre-de-usuario"
   }
