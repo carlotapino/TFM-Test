@@ -15,10 +15,10 @@ resource "aws_security_group" "test" {
 
   ingress {
     description = "SSH desde la red interna"
-    from_port   = 1 - 65535
+    from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = ["10.0.45.0/24"]
   }
 }
 
@@ -122,7 +122,7 @@ resource "aws_s3_bucket" "logs" {
   #checkov:skip=CKV_AWS_145:Los logs de acceso de S3 solo admiten cifrado SSE-S3 (AES256), no KMS
   #trivy:ignore:AVD-AWS-0089: bucket de destino de logs, no se registra a sí mismo
   #trivy:ignore:AVD-AWS-0132
-  bucket = "mi-bucket-de-prueba-12345-logs"
+  bucket = "mi-bucket-de-prueba-123-logs"
   tags = {
     Owner = "mi-nombre-de-usuario"
   }
