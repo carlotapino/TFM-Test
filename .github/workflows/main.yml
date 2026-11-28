@@ -125,6 +125,9 @@ jobs:
   report:
     needs: [p2-validate]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -205,5 +208,12 @@ jobs:
             checkov-full.json
             trivy.json
             conftest.json
+      - name: Publicar el report a la PR
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh pr comment ${{ github.event.pull_request.number }} --repo ${{ github.repository }} --body-file review-report.md --edit-last \
+          || gh pr comment ${{ github.event.pull_request.number }} --repo ${{ github.repository }} --body-file review-report.md
 
         # https://safeguard.sh/resources/blog/github-secret-scanning-vs-dedicated-scanning-tools
