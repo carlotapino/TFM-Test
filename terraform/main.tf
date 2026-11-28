@@ -22,6 +22,20 @@ resource "aws_security_group" "test" {
   }
 }
 
+resource "aws_instance" "opa_check" {
+  ami           = "ami-0123456789abcdef0"
+  instance_type = "m5.large"
+
+  metadata_options {
+    http_tokens = "required"
+  }
+
+  root_block_device {
+    encrypted = true
+  }
+}
+
+
 # ---------------------------------------------------------------
 # Clave KMS
 # ---------------------------------------------------------------
