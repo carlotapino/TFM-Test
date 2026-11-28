@@ -9,7 +9,7 @@ locals {
   github_token = "ghp_aB3dE6gH9jK2mN5pQ8sT1vX4yZ7bC0eF3hJ6"
 
   # 4. Password genèrica simple
-  db_password = "SuperSecret123"
+  db_password = "SuperSecret123456"
 
   # 5. Password aleatòria
   admin_password = "Xk9#mP2$vL8@nQ4!zR7"
