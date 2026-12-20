@@ -1,8 +1,3 @@
-variable "emulator_url" {
-  type    = string
-  default = ""
-}
-
 provider "aws" {
   region                      = "us-east-1"
   access_key                  = "test"
@@ -20,3 +15,4 @@ provider "aws" {
     elbv2 = var.emulator_url
   }
 }
+
