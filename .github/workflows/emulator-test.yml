@@ -1,11 +1,14 @@
 name: emulator-test
 on:
   push:
-    branches: [test-emulador]
+    branches: [emulator-test]
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform
     steps:
       - uses: actions/checkout@v4
 
@@ -16,10 +19,7 @@ jobs:
         uses: xSAVIKx/run-aws-emulator@v1
 
       - name: Check emulator
-        run: |
-          env | grep -i -E 'AWS_|CA' || true
-          echo "endpoint: ${{ steps.emu.outputs.endpoint-url }}"
-          aws sts get-caller-identity
+        run: aws sts get-caller-identity
 
       - name: Terraform init
         run: terraform init
@@ -32,7 +32,7 @@ jobs:
           terraform show -json tfplan > plan.json
           ls -l plan.json
 
-      - name: Terraform apply (cobertura de serveis)
+      - name: Terraform apply
         env:
           TF_VAR_emulator_url: ${{ steps.emu.outputs.endpoint-url }}
         run: terraform apply -auto-approve tfplan
@@ -41,4 +41,4 @@ jobs:
         if: always()
         with:
           name: plan
-          path: plan.json
+          path: terraform/plan.json
