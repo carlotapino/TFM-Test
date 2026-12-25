@@ -202,8 +202,8 @@ data "aws_iam_policy_document" "logs" {
     actions = ["s3:PutObject"]
 
     principals {
-      type        = "Service"
-      identifiers = ["logging.s3.amazonaws.com"]
+      type        = "*"
+      identifiers = ["*"]
     }
 
     resources = ["${aws_s3_bucket.logs.arn}/log/*"]
