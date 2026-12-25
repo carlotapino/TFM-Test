@@ -1,7 +1,7 @@
 name: emulator-test
 on:
   push:
-    branches: [test-emulador]
+    branches: [main]
 
 jobs:
   test:
