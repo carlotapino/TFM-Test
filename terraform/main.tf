@@ -24,7 +24,7 @@ resource "aws_security_group" "test" {
 
 resource "aws_instance" "opa_check" {
   ami           = "ami-0123456789abcdef0"
-  instance_type = "m5.large"
+  instance_type = "t3.micro"
 
   metadata_options {
     http_tokens = "required"
@@ -227,4 +227,18 @@ resource "aws_s3_bucket_policy" "logs" {
   policy = data.aws_iam_policy_document.logs.json
 
   depends_on = [aws_s3_bucket_public_access_block.logs]
+}
+
+resource "aws_s3_bucket_policy" "test_publica" {
+  bucket = aws_s3_bucket.example.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = "*"
+      Action    = ["s3:PutObject", "s3:DeleteObject"]
+      Resource  = "arn:aws:s3:::mi-bucket-de-prueba-12345/*"
+    }]
+  })
 }
