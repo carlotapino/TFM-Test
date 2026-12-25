@@ -13,5 +13,3 @@ provider "aws" {
     elbv2 = var.emulator_url
   }
 }
-
-
