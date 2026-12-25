@@ -15,6 +15,10 @@ jobs:
         id: emu
         uses: xSAVIKx/run-aws-emulator@v1
 
+      - name: Remove the credentials of the provider (CI copy only)
+        working-directory: terraform
+        run: sed -i -E '/^\s*(access_key|secret_key)\s*=/d' main.tf
+
       - name: Terraform init
         working-directory: terraform
         run: terraform init

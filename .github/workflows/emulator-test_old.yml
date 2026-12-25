@@ -1,14 +1,11 @@
 name: emulator-test
 on:
   push:
-    branches: [main]
+    branches: [test-emulador]
 
 jobs:
-  test:
+  p4-opa-plan:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: terraform
     steps:
       - uses: actions/checkout@v4
 
@@ -18,27 +15,25 @@ jobs:
         id: emu
         uses: xSAVIKx/run-aws-emulator@v1
 
-      - name: Check emulator
-        run: aws sts get-caller-identity
-
       - name: Terraform init
+        working-directory: terraform
         run: terraform init
 
-      - name: Terraform plan
+      - name: Terraform plan (JSON)
+        working-directory: terraform
         env:
           TF_VAR_emulator_url: ${{ steps.emu.outputs.endpoint-url }}
         run: |
           terraform plan -out=tfplan
           terraform show -json tfplan > plan.json
-          ls -l plan.json
-
-#      - name: Terraform apply
- #       env:
-  #        TF_VAR_emulator_url: ${{ steps.emu.outputs.endpoint-url }}
-   #     run: terraform apply -auto-approve tfplan
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: plan
           path: terraform/plan.json
+
+      - name: Conftest on the plan
+        run: |
+          docker run --rm -v "$PWD":/project -w /project openpolicyagent/conftest \
+            test -o github -p policy terraform/plan.json
