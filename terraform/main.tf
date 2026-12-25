@@ -228,17 +228,3 @@ resource "aws_s3_bucket_policy" "logs" {
 
   depends_on = [aws_s3_bucket_public_access_block.logs]
 }
-
-resource "aws_s3_bucket_policy" "test_publica" {
-  bucket = aws_s3_bucket.example.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = "*"
-      Action    = ["s3:PutObject", "s3:DeleteObject"]
-      Resource  = "arn:aws:s3:::mi-bucket-de-prueba-12345/*"
-    }]
-  })
-}
