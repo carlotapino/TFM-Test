@@ -111,19 +111,99 @@ jobs:
           exit-code: 1
 
 
-  opa:
-    needs: p3-trivy-static-scanning
+  plan:
+    needs: [p2-validate]
     runs-on: ubuntu-latest
-    container: openpolicyagent/conftest:latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      
-      - name: Conftest 
-        run: conftest test -o github -p policy terraform 
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Start AWS emulator
+        id: emu
+        uses: xSAVIKx/run-aws-emulator@v1
+
+      # The emulator needs three changes that are made on the CI copy only.
+      # The code in the repository stays as it is.
+      # 1. The credentials written in the provider (T1) are removed.
+      - name: Remove the credentials of the provider (CI copy only)
+        working-directory: terraform
+        run: sed -i -E '/^\s*(access_key|secret_key)\s*=/d' main.tf
+
+      # 2. The provider is pointed to the emulator.
+      # 3. The emulator has no Ubuntu image, so the AMI lookup is disabled
+      #    and the instance gets a fixed AMI id. No policy reads the AMI.
+      - name: Emulator settings (CI copy only)
+        working-directory: terraform
+        run: |
+          cat > ci_vars.tf <<'EOF'
+          variable "emulator_url" {
+            type = string
+          }
+          EOF
+          cat > ci_override.tf <<'EOF'
+          provider "aws" {
+            region                      = "us-east-1"
+            skip_credentials_validation = true
+            skip_requesting_account_id  = true
+            skip_metadata_api_check     = true
+            s3_use_path_style           = true
+            endpoints {
+              ec2   = var.emulator_url
+              iam   = var.emulator_url
+              s3    = var.emulator_url
+              sts   = var.emulator_url
+              elbv2 = var.emulator_url
+            }
+          }
+
+          data "aws_ami" "ubuntu" {
+            count = 0
+          }
+
+          resource "aws_instance" "app_server" {
+            ami = "ami-0123456789abcdef0"
+          }
+          EOF
+
+      - name: Terraform init
+        working-directory: terraform
+        run: terraform init
+
+      - name: Terraform plan (JSON)
+        working-directory: terraform
+        env:
+          TF_VAR_emulator_url: ${{ steps.emu.outputs.endpoint-url }}
+        run: |
+          terraform plan -out=tfplan
+          terraform show -json tfplan > plan.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan-json
+          path: terraform/plan.json
+
+  opa:
+    needs: [p3-trivy-static-scanning, plan]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan-json
+          path: terraform
+
+      - name: Conftest on the plan
+        run: |
+          docker run --rm -v "$PWD":/project -w /project openpolicyagent/conftest \
+            test -o github -p policy terraform/plan.json
 
   report:
-    needs: [p2-validate]
+    needs: [p2-validate, plan]
+    if: ${{ !cancelled() && needs.p2-validate.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -147,10 +227,16 @@ jobs:
           output: trivy.json
           exit-code: 0
 
-      - name: Run Conftest (JSON, never blocks)
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: plan-json
+          path: terraform
+
+      - name: Run Conftest on the plan (JSON, never blocks)
         run: |
           docker run --rm -v "$PWD":/project -w /project openpolicyagent/conftest \
-            test -p policy terraform --output json > conftest-results.json || true
+            test -p policy terraform/plan.json --output json > conftest-results.json || true
 
       - name: Generate review report
         run: |
@@ -179,7 +265,11 @@ jobs:
             echo ""
             echo "| Type | Message |"
             echo "|---|---|"
-            jq -r '.[]? | (.failures[]? | "| FAIL | \(.msg) |"), (.warnings[]? | "| WARN | \(.msg) |")' conftest-results.json
+            if [ -s conftest-results.json ]; then
+              jq -r '.[]? | (.failures[]? | "| FAIL | \(.msg) |"), (.warnings[]? | "| WARN | \(.msg) |")' conftest-results.json
+            else
+              echo "| - | Policy results not available: the plan was not generated |"
+            fi
             echo ""
 
             echo "## 2. Suppressions "
