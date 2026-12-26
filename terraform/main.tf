@@ -1,4 +1,5 @@
-# Vulnerable version of the case study
+# Corrected version of the case study.
+# Each change answers a finding of the review report of the vulnerable version.
 
 terraform {
   required_providers {
@@ -11,12 +12,9 @@ terraform {
   required_version = ">= 1.2"
 }
 
+# T1: the provider has no credentials
 provider "aws" {
   region = "eu-west-1"
-
-  # T1: credentials written in the provider
-  access_key = "AKIAZ7XQ4MNB2K9PLT5R"
-  secret_key = "Xq7RbT2mV9kLp4NcW8sYzH3jF6dG1aQeU5oIrB0n"
 }
 
 data "aws_ami" "ubuntu" {
@@ -41,36 +39,40 @@ data "aws_subnets" "default" {
   }
 }
 
+data "aws_caller_identity" "current" {}
+
+data "aws_elb_service_account" "main" {}
+
 # ---------- Web server ----------
 
+# T3: HTTP, SSH and outbound traffic stay inside the VPC
 resource "aws_security_group" "app_server" {
   name        = "app-server"
   description = "Security group of the web server"
   vpc_id      = data.aws_vpc.default.id
 
   ingress {
-    description = "HTTP"
+    description = "HTTP from the VPC"
     from_port   = 80
     to_port     = 80
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = [data.aws_vpc.default.cidr_block]
   }
 
-  # T3: SSH open to the whole internet
   ingress {
-    description = "SSH"
+    description = "SSH from the VPC"
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = [data.aws_vpc.default.cidr_block]
   }
 
   egress {
-    description = "All outbound traffic"
+    description = "Outbound traffic inside the VPC"
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = [data.aws_vpc.default.cidr_block]
   }
 }
 
@@ -79,26 +81,29 @@ resource "aws_instance" "app_server" {
   vpc_security_group_ids = [aws_security_group.app_server.id]
   iam_instance_profile   = aws_iam_instance_profile.app_server.name
 
-  # R7: instance type not allowed (PR8)
-  instance_type = "m5.large"
+  # R7: instance type inside the list allowed by the project (PR8)
+  instance_type = "t3.micro"
 
-  # T3: instance gets a public IP address
-  associate_public_ip_address = true
+  # T3: the instance has no public IP address
+  associate_public_ip_address = false
 
-  # T8: IMDSv1 is allowed
+  # Findings of the report: EBS optimized and detailed monitoring
+  ebs_optimized = true
+  monitoring    = true
+
+  # T8: IMDSv2 is required
   metadata_options {
-    http_tokens = "optional"
+    http_tokens = "required"
   }
 
-  # T4: the disk is not encrypted
+  # T4: the disk is encrypted
   root_block_device {
-    encrypted = false
+    encrypted = true
   }
 
-  # T1: token written in the user data
+  # T1: the user data has no token
   user_data = <<-EOF
     #!/bin/bash
-    export GITHUB_TOKEN="ghp_aB3dE6gH9jK2mN5pQ8sT1vX4yZ7bC0eF3hJ6"
     apt-get update && apt-get install -y nginx
   EOF
 
@@ -106,6 +111,8 @@ resource "aws_instance" "app_server" {
     Name = "learn-terraform"
   }
 }
+
+# ---------- Permissions of the web server ----------
 
 resource "aws_iam_role" "app_server" {
   name = "app-server"
@@ -122,7 +129,7 @@ resource "aws_iam_role" "app_server" {
   })
 }
 
-# T2: a role can do every action on every resource (PR5)
+# T2: the role can only read and write the objects of the data bucket (PR5)
 resource "aws_iam_role_policy" "app_server" {
   name = "app-server"
   role = aws_iam_role.app_server.id
@@ -132,8 +139,8 @@ resource "aws_iam_role_policy" "app_server" {
     Statement = [
       {
         Effect   = "Allow"
-        Action   = "*"
-        Resource = "*"
+        Action   = ["s3:GetObject", "s3:PutObject"]
+        Resource = "${aws_s3_bucket.data.arn}/*"
       }
     ]
   })
@@ -144,7 +151,8 @@ resource "aws_iam_instance_profile" "app_server" {
   role = aws_iam_role.app_server.name
 }
 
-# T6: the bucket has no access logging
+# ---------- Storage ----------
+
 resource "aws_s3_bucket" "data" {
   bucket = "tfm-devsecops-data-carlotapino"
 
@@ -153,17 +161,84 @@ resource "aws_s3_bucket" "data" {
   }
 }
 
-# T3: public access is not blocked
+# T3: public access is blocked
 resource "aws_s3_bucket_public_access_block" "data" {
   bucket = aws_s3_bucket.data.id
 
-  block_public_acls       = false
-  block_public_policy     = false
-  ignore_public_acls      = false
-  restrict_public_buckets = false
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
 }
 
-# T2: any principal can write and delete objects (PR2)
+resource "aws_s3_bucket_versioning" "data" {
+  bucket = aws_s3_bucket.data.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "data" {
+  bucket = aws_s3_bucket.data.id
+
+  rule {
+    id     = "clean-up"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = 90
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.data]
+}
+
+resource "aws_kms_key" "data" {
+  description         = "Key to encrypt the data bucket"
+  enable_key_rotation = true
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "AccountAdministration"
+        Effect    = "Allow"
+        Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root" }
+        Action    = "kms:*"
+        Resource  = "*"
+      }
+    ]
+  })
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "data" {
+  bucket = aws_s3_bucket.data.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      kms_master_key_id = aws_kms_key.data.arn
+      sse_algorithm     = "aws:kms"
+    }
+  }
+}
+
+# T6: the access to the bucket is logged
+resource "aws_s3_bucket_logging" "data" {
+  bucket        = aws_s3_bucket.data.id
+  target_bucket = aws_s3_bucket.logs.id
+  target_prefix = "s3/"
+
+  depends_on = [aws_s3_bucket_policy.logs]
+}
+
+# T2: only the role of the web server can write and delete objects (PR2)
 resource "aws_s3_bucket_policy" "data" {
   bucket = aws_s3_bucket.data.id
 
@@ -172,7 +247,7 @@ resource "aws_s3_bucket_policy" "data" {
     Statement = [
       {
         Effect    = "Allow"
-        Principal = "*"
+        Principal = { AWS = aws_iam_role.app_server.arn }
         Action    = ["s3:PutObject", "s3:DeleteObject"]
         Resource  = "${aws_s3_bucket.data.arn}/*"
       }
@@ -180,14 +255,122 @@ resource "aws_s3_bucket_policy" "data" {
   })
 }
 
+# ---------- Bucket for the logs ----------
+
+# The log delivery of S3 and of the load balancer only supports SSE-S3 encryption
+#trivy:ignore:AVD-AWS-0132
+resource "aws_s3_bucket" "logs" {
+  #checkov:skip=CKV_AWS_145:The log delivery of S3 and of the load balancer only supports SSE-S3 encryption
+  bucket = "tfm-devsecops-logs-carlotapino"
+
+  tags = {
+    owner = "carlotapino"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "logs" {
+  bucket = aws_s3_bucket.logs.id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "logs" {
+  bucket = aws_s3_bucket.logs.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_versioning" "logs" {
+  bucket = aws_s3_bucket.logs.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "logs" {
+  bucket = aws_s3_bucket.logs.id
+
+  rule {
+    id     = "expire-logs"
+    status = "Enabled"
+
+    filter {}
+
+    expiration {
+      days = 365
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 90
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.logs]
+}
+
+resource "aws_s3_bucket_policy" "logs" {
+  bucket = aws_s3_bucket.logs.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "S3AccessLogs"
+        Effect    = "Allow"
+        Principal = { Service = "logging.s3.amazonaws.com" }
+        Action    = "s3:PutObject"
+        Resource  = "${aws_s3_bucket.logs.arn}/s3/*"
+        Condition = {
+          ArnLike      = { "aws:SourceArn" = aws_s3_bucket.data.arn }
+          StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }
+        }
+      },
+      {
+        Sid       = "LoadBalancerLogs"
+        Effect    = "Allow"
+        Principal = { AWS = data.aws_elb_service_account.main.arn }
+        Action    = "s3:PutObject"
+        Resource  = "${aws_s3_bucket.logs.arn}/alb/AWSLogs/${data.aws_caller_identity.current.account_id}/*"
+      }
+    ]
+  })
+
+  depends_on = [aws_s3_bucket_public_access_block.logs]
+}
+
 # ---------- Load balancer ----------
 
-# T6: no access_logs block, so the requests are not logged
+# T3: the load balancer is internal, so it is not exposed to the internet
+# T6: the requests are logged
 resource "aws_lb" "web" {
   name               = "web"
   load_balancer_type = "application"
+  internal           = true
   security_groups    = [aws_security_group.app_server.id]
   subnets            = data.aws_subnets.default.ids
+
+  drop_invalid_header_fields = true
+  enable_deletion_protection = true
+
+  access_logs {
+    bucket  = aws_s3_bucket.logs.id
+    prefix  = "alb"
+    enabled = true
+  }
+
+  depends_on = [aws_s3_bucket_policy.logs]
 }
 
 resource "aws_lb_target_group" "web" {
@@ -195,6 +378,11 @@ resource "aws_lb_target_group" "web" {
   port     = 80
   protocol = "HTTP"
   vpc_id   = data.aws_vpc.default.id
+
+  health_check {
+    path     = "/"
+    protocol = "HTTP"
+  }
 }
 
 resource "aws_lb_target_group_attachment" "web" {
@@ -202,14 +390,42 @@ resource "aws_lb_target_group_attachment" "web" {
   target_id        = aws_instance.app_server.id
 }
 
-# T5: the listener accepts plain HTTP, without TLS
+# T5: the traffic uses TLS. The certificate domain is a placeholder.
+resource "aws_acm_certificate" "web" {
+  domain_name       = "web.example.com"
+  validation_method = "DNS"
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_lb_listener" "https" {
+  load_balancer_arn = aws_lb.web.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = aws_acm_certificate.web.arn
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.web.arn
+  }
+}
+
+# T5: plain HTTP only redirects to HTTPS
 resource "aws_lb_listener" "http" {
   load_balancer_arn = aws_lb.web.arn
   port              = 80
   protocol          = "HTTP"
 
   default_action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.web.arn
+    type = "redirect"
+
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
   }
 }
