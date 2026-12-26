@@ -1,6 +1,4 @@
-# Vulnerable version of the case study.
-# Based on the EC2 example of the HashiCorp "Create infrastructure" tutorial,
-# extended with deliberate misconfigurations for each threat of Table 1.
+# Vulnerable version of the case study
 
 terraform {
   required_providers {
@@ -81,13 +79,13 @@ resource "aws_instance" "app_server" {
   vpc_security_group_ids = [aws_security_group.app_server.id]
   iam_instance_profile   = aws_iam_instance_profile.app_server.name
 
-  # R8: instance type outside the list allowed by the project (PR8)
+  # R7: instance type not allowed (PR8)
   instance_type = "m5.large"
 
-  # T3: the instance gets a public IP address
+  # T3: instance gets a public IP address
   associate_public_ip_address = true
 
-  # T8: IMDSv1 is allowed, so the role credentials can be stolen through SSRF
+  # T8: IMDSv1 is allowed
   metadata_options {
     http_tokens = "optional"
   }
@@ -109,8 +107,6 @@ resource "aws_instance" "app_server" {
   }
 }
 
-# ---------- Permissions of the web server ----------
-
 resource "aws_iam_role" "app_server" {
   name = "app-server"
 
@@ -126,7 +122,7 @@ resource "aws_iam_role" "app_server" {
   })
 }
 
-# T2: the role can do every action on every resource (PR5)
+# T2: a role can do every action on every resource (PR5)
 resource "aws_iam_role_policy" "app_server" {
   name = "app-server"
   role = aws_iam_role.app_server.id
@@ -147,8 +143,6 @@ resource "aws_iam_instance_profile" "app_server" {
   name = "app-server"
   role = aws_iam_role.app_server.name
 }
-
-# ---------- Storage ----------
 
 # T6: the bucket has no access logging
 resource "aws_s3_bucket" "data" {

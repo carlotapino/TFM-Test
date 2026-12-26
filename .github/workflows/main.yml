@@ -1,26 +1,37 @@
-name: Escaneig checkov i trivy
+name: IaC for DevSecOps
 
 on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-  
+
 permissions:
   contents: read
-  pull-requests: write  
+
+# Every tool runs once. Each job saves its JSON output as an artifact
+# and then fails if it found something, so the merge is blocked.
+# No job waits for another one: all the phases run even if one fails,
+# and the report job collects what they produced.
 
 jobs:
+  # ---------- P1: secrets ----------
   p1-checkov-secret-detection:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: checkov vamos
-        uses: bridgecrewio/checkov-action@v12
+      - name: Install Checkov
+        run: pip install checkov
+
+      - name: Checkov secrets (JSON, fails if it finds secrets)
+        run: checkov -d terraform --framework secrets --output json > checkov-secrets.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          directory: terraform
-          framework: secrets
+          name: report-checkov-secrets
+          path: checkov-secrets.json
 
   p1-trivy-secret-detection:
     runs-on: ubuntu-latest
@@ -28,17 +39,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: trivy vamos
+      - name: Trivy secrets (JSON, fails if it finds secrets)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: terraform
           scanners: secret
-          format: table
+          format: json
+          output: trivy-secrets.json
           exit-code: 1
 
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-trivy-secrets
+          path: trivy-secrets.json
+
+  # ---------- P2: format and validation ----------
   p2-validate:
-    needs: [p1-checkov-secret-detection, p1-trivy-secret-detection]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -52,41 +70,33 @@ jobs:
       - run: terraform validate
         working-directory: terraform
 
-
+  # ---------- P3: static scanning ----------
   p3-checkov-static-scanning:
-    needs: [p2-validate]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      - name: Checkov report
-        uses: bridgecrewio/checkov-action@v12
-        with:
-          directory: terraform
-          framework: terraform
-          soft_fail: true
-          output_format: sarif
-          output_file_path: checkov.sarif
+
+      - name: Install Checkov
+        run: pip install checkov
+
+      # Report mode: it never blocks the merge
+      - name: Checkov (JSON, report mode)
+        run: checkov -d terraform --framework terraform --output json --soft-fail > checkov-full.json
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: informe-checkov
-          path: checkov.sarif
-      - name: checkov vamos
-        uses: bridgecrewio/checkov-action@v12
-        with:
-          directory: terraform
-          framework: terraform
+          name: report-checkov
+          path: checkov-full.json
 
   p3-trivy-static-scanning:
-    needs: [p2-validate]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Trivy report
+      - name: Trivy (JSON, all severities)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
@@ -98,32 +108,133 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: informe-trivy
+          name: report-trivy
           path: trivy.json
 
-      - name: Trivy fail (CRITICAL/HIGH)
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          scan-type: config
-          scan-ref: terraform
-          format: table
-          severity: CRITICAL,HIGH
-          exit-code: 1
+      # The same scan decides if the merge is blocked: no second run
+      - name: Fail on CRITICAL or HIGH findings
+        run: |
+          n=$(jq '[.Results[]?.Misconfigurations[]? | select(.Severity=="HIGH" or .Severity=="CRITICAL")] | length' trivy.json)
+          echo "CRITICAL/HIGH findings: $n"
+          [ "$n" -eq 0 ]
 
-
-  p4-opa:
-    needs: p3-trivy-static-scanning
+  # ---------- P4: plan and policies ----------
+  plan:
     runs-on: ubuntu-latest
-    container: openpolicyagent/conftest:latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      
-      - name: Conftest 
-        run: conftest test -o github -p policy terraform 
 
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Start AWS emulator
+        id: emu
+        uses: xSAVIKx/run-aws-emulator@v1
+
+      # The emulator needs three changes that are made on the CI copy only.
+      # The code in the repository stays as it is.
+      # 1. The credentials written in the provider (T1) are removed.
+      - name: Remove the credentials of the provider (CI copy only)
+        working-directory: terraform
+        run: sed -i -E '/^\s*(access_key|secret_key)\s*=/d' main.tf
+
+      # 2. The provider is pointed to the emulator.
+      # 3. The emulator has no Ubuntu image, so the AMI lookup is disabled
+      #    and the instance gets a fixed AMI id. No policy reads the AMI.
+      - name: Emulator settings (CI copy only)
+        working-directory: terraform
+        run: |
+          cat > ci_vars.tf <<'EOF'
+          variable "emulator_url" {
+            type = string
+          }
+          EOF
+          cat > ci_override.tf <<'EOF'
+          provider "aws" {
+            region                      = "us-east-1"
+            skip_credentials_validation = true
+            skip_requesting_account_id  = true
+            skip_metadata_api_check     = true
+            s3_use_path_style           = true
+            endpoints {
+              ec2   = var.emulator_url
+              iam   = var.emulator_url
+              s3    = var.emulator_url
+              sts   = var.emulator_url
+              elbv2 = var.emulator_url
+            }
+          }
+
+          data "aws_ami" "ubuntu" {
+            count = 0
+          }
+
+          resource "aws_instance" "app_server" {
+            ami = "ami-0123456789abcdef0"
+          }
+          EOF
+
+      - name: Terraform init
+        working-directory: terraform
+        run: terraform init
+
+      - name: Terraform plan (JSON)
+        working-directory: terraform
+        env:
+          TF_VAR_emulator_url: ${{ steps.emu.outputs.endpoint-url }}
+        run: |
+          terraform plan -out=tfplan
+          terraform show -json tfplan > plan.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan-json
+          path: terraform/plan.json
+
+  opa:
+    needs: [plan]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      # If the plan failed there is nothing to evaluate. The job fails
+      # (a skipped job would count as passed in the branch ruleset).
+      - name: Check that the plan exists
+        run: |
+          if [ "${{ needs.plan.result }}" != "success" ]; then
+            echo "The plan was not generated, so the policies could not be evaluated."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan-json
+          path: terraform
+
+      - name: Conftest on the plan (JSON, fails on deny rules)
+        run: |
+          docker run --rm -v "$PWD":/project -w /project openpolicyagent/conftest \
+            test -p policy terraform/plan.json --output json > conftest-results.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-conftest
+          path: conftest-results.json
+
+  # ---------- Report: it only reads what the other jobs produced ----------
   report:
-    needs: [p2-validate]
+    needs:
+      - p1-checkov-secret-detection
+      - p1-trivy-secret-detection
+      - p2-validate
+      - p3-checkov-static-scanning
+      - p3-trivy-static-scanning
+      - plan
+      - opa
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -132,65 +243,112 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Instalar Checkov
-        run: pip install checkov
-
-      - name: Run Checkov 
-        run: checkov -d terraform --framework terraform --output json --soft-fail > checkov-full.json
-
-      - name: Run Trivy 
-        uses: aquasecurity/trivy-action@v0.36.0
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
-          scan-type: config
-          scan-ref: terraform
-          format: json
-          output: trivy.json
-          exit-code: 0
-
-      - name: Run Conftest
-        run: |
-          docker run --rm -v "$PWD":/project -w /project openpolicyagent/conftest \
-            test -p policy terraform --output json > conftest.json || true
+          pattern: report-*
+          path: reports
+          merge-multiple: true
 
       - name: Generate review report
+        env:
+          R_P1_CHECKOV: ${{ needs.p1-checkov-secret-detection.result }}
+          R_P1_TRIVY: ${{ needs.p1-trivy-secret-detection.result }}
+          R_P2: ${{ needs.p2-validate.result }}
+          R_P3_CHECKOV: ${{ needs.p3-checkov-static-scanning.result }}
+          R_P3_TRIVY: ${{ needs.p3-trivy-static-scanning.result }}
+          R_PLAN: ${{ needs.plan.result }}
+          R_OPA: ${{ needs.opa.result }}
         run: |
+          has() { [ -s "reports/$1" ]; }
           {
-            echo "Security report"
-            
-            echo "## 1. Findings (failed checks)"
+            echo "# Security report"
             echo ""
+            echo "## 0. Phase results"
+            echo ""
+            echo "| Phase | Result |"
+            echo "|---|---|"
+            echo "| P1 Checkov secrets | $R_P1_CHECKOV |"
+            echo "| P1 Trivy secrets | $R_P1_TRIVY |"
+            echo "| P2 Format and validation | $R_P2 |"
+            echo "| P3 Checkov (report mode) | $R_P3_CHECKOV |"
+            echo "| P3 Trivy | $R_P3_TRIVY |"
+            echo "| P4 Plan | $R_PLAN |"
+            echo "| P4 Policies | $R_OPA |"
+            echo ""
+
+            echo "## 1. Findings"
+            echo ""
+            echo "### Secrets (Checkov)"
+            echo ""
+            if has checkov-secrets.json; then
+              echo "| Check | Description | Resource | Location |"
+              echo "|---|---|---|---|"
+              jq -r '.results.failed_checks[]? | "| \(.check_id) | \(.check_name) | \(.resource) | \(.file_path):\(.file_line_range[0]) |"' reports/checkov-secrets.json
+            else
+              echo "Not available."
+            fi
+            echo ""
+
+            echo "### Secrets (Trivy)"
+            echo ""
+            if has trivy-secrets.json; then
+              echo "| ID | Severity | Description | Location |"
+              echo "|---|---|---|---|"
+              jq -r '.Results[]? | .Target as $t | .Secrets[]? | "| \(.RuleID) | \(.Severity) | \(.Title) | \($t):\(.StartLine) |"' reports/trivy-secrets.json
+            else
+              echo "Not available."
+            fi
+            echo ""
+
             echo "### Checkov"
             echo ""
-            echo "Passed: $(jq '.summary.passed' checkov-full.json) | Failed: $(jq '.summary.failed' checkov-full.json) | Skipped: $(jq '.summary.skipped' checkov-full.json)"
-            echo ""
-            echo "| Check | Description | Resource | Location |"
-            echo "|---|---|---|---|"
-            jq -r '.results.failed_checks[]? | "| \(.check_id) | \(.check_name) | \(.resource) | \(.file_path):\(.file_line_range[0]) |"' checkov-full.json
+            if has checkov-full.json; then
+              echo "Passed: $(jq '.summary.passed' reports/checkov-full.json) | Failed: $(jq '.summary.failed' reports/checkov-full.json) | Skipped: $(jq '.summary.skipped' reports/checkov-full.json)"
+              echo ""
+              echo "| Check | Description | Resource | Location |"
+              echo "|---|---|---|---|"
+              jq -r '.results.failed_checks[]? | "| \(.check_id) | \(.check_name) | \(.resource) | \(.file_path):\(.file_line_range[0]) |"' reports/checkov-full.json
+            else
+              echo "Not available."
+            fi
             echo ""
 
             echo "### Trivy"
             echo ""
-            echo "| ID | Severity | Description | Location |"
-            echo "|---|---|---|---|"
-            jq -r '.Results[]? | .Target as $t | .Misconfigurations[]? | "| \(.ID) | \(.Severity) | \(.Title) | \($t):\(.CauseMetadata.StartLine // "?") |"' trivy.json
+            if has trivy.json; then
+              echo "| ID | Severity | Description | Location |"
+              echo "|---|---|---|---|"
+              jq -r '.Results[]? | .Target as $t | .Misconfigurations[]? | "| \(.ID) | \(.Severity) | \(.Title) | \($t):\(.CauseMetadata.StartLine // "?") |"' reports/trivy.json
+            else
+              echo "Not available."
+            fi
             echo ""
 
-            echo "Policies"
+            echo "### Policies (OPA)"
             echo ""
-            echo "| Type | Message |"
-            echo "|---|---|"
-            jq -r '.[]? | (.failures[]? | "| FAIL | \(.msg) |"), (.warnings[]? | "| WARN | \(.msg) |")' conftest.json
+            if has conftest-results.json; then
+              echo "| Type | Message |"
+              echo "|---|---|"
+              jq -r '.[]? | (.failures[]? | "| FAIL | \(.msg) |"), (.warnings[]? | "| WARN | \(.msg) |")' reports/conftest-results.json
+            else
+              echo "Not available: the plan was not generated."
+            fi
             echo ""
 
-            echo "## 2. Suppressions "
+            echo "## 2. Suppressions"
             echo ""
             echo "Verify that each justification is valid before approving."
             echo ""
             echo "### Checkov"
             echo ""
-            echo "| Check | Resource | File | Justification |"
-            echo "|---|---|---|---|"
-            jq -r '.results.skipped_checks[]? | "| \(.check_id) | \(.resource) | \(.file_path) | \(.check_result.suppress_comment // "NO JUSTIFICATION") |"' checkov-full.json
+            if has checkov-full.json; then
+              echo "| Check | Resource | File | Justification |"
+              echo "|---|---|---|---|"
+              jq -r '.results.skipped_checks[]? | "| \(.check_id) | \(.resource) | \(.file_path) | \(.check_result.suppress_comment // "NO JUSTIFICATION") |"' reports/checkov-full.json
+            else
+              echo "Not available."
+            fi
             echo ""
             echo "### All suppressions in the code (Checkov and Trivy)"
             echo ""
@@ -205,9 +363,8 @@ jobs:
           name: review-report
           path: |
             review-report.md
-            checkov-full.json
-            trivy.json
-            conftest.json
+            reports
+
       - name: Publicar el report a la PR
         if: github.event_name == 'pull_request'
         env:
@@ -215,5 +372,3 @@ jobs:
         run: |
           gh pr comment ${{ github.event.pull_request.number }} --repo ${{ github.repository }} --body-file review-report.md --edit-last \
           || gh pr comment ${{ github.event.pull_request.number }} --repo ${{ github.repository }} --body-file review-report.md
-
-        # https://safeguard.sh/resources/blog/github-secret-scanning-vs-dedicated-scanning-tools
