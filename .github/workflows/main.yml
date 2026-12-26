@@ -1,4 +1,4 @@
-name: Escaneig checkov i trivy
+name: IaC for DevSecOps
 
 on:
   pull_request:
