@@ -257,8 +257,6 @@ resource "aws_s3_bucket_policy" "data" {
 
 # ---------- Bucket for the logs ----------
 
-# The log delivery of S3 and of the load balancer only supports SSE-S3 encryption
-#trivy:ignore:AVD-AWS-0132
 resource "aws_s3_bucket" "logs" {
   #checkov:skip=CKV_AWS_145:The log delivery of S3 and of the load balancer only supports SSE-S3 encryption
   bucket = "tfm-devsecops-logs-carlotapino"
@@ -277,6 +275,8 @@ resource "aws_s3_bucket_public_access_block" "logs" {
   restrict_public_buckets = true
 }
 
+# The log delivery of S3 and of the load balancer only supports SSE-S3 encryption
+#trivy:ignore:AVD-AWS-0132
 resource "aws_s3_bucket_server_side_encryption_configuration" "logs" {
   bucket = aws_s3_bucket.logs.id
 
