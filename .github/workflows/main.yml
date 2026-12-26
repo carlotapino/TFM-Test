@@ -1,4 +1,4 @@
-name: IaC for DevSecOps
+name: IaC for DevSecOps a multi-layer security pipeline for Terraform
 
 on:
   pull_request:
@@ -8,13 +8,9 @@ on:
 permissions:
   contents: read
 
-# Every tool runs once. Each job saves its JSON output as an artifact
-# and then fails if it found something, so the merge is blocked.
-# No job waits for another one: all the phases run even if one fails,
-# and the report job collects what they produced.
-
 jobs:
-  # ---------- P1: secrets ----------
+
+  # P1: secrets 
   p1-checkov-secret-detection:
     runs-on: ubuntu-latest
     steps:
@@ -55,7 +51,7 @@ jobs:
           name: report-trivy-secrets
           path: trivy-secrets.json
 
-  # ---------- P2: format and validation ----------
+  # P2: format and validation 
   p2-validate:
     runs-on: ubuntu-latest
     steps:
@@ -70,7 +66,7 @@ jobs:
       - run: terraform validate
         working-directory: terraform
 
-  # ---------- P3: static scanning ----------
+  # P3: static scanning 
   p3-checkov-static-scanning:
     runs-on: ubuntu-latest
     steps:
@@ -80,7 +76,6 @@ jobs:
       - name: Install Checkov
         run: pip install checkov
 
-      # Report mode: it never blocks the merge
       - name: Checkov (JSON, report mode)
         run: checkov -d terraform --framework terraform --output json --soft-fail > checkov-full.json
 
@@ -111,14 +106,13 @@ jobs:
           name: report-trivy
           path: trivy.json
 
-      # The same scan decides if the merge is blocked: no second run
       - name: Fail on CRITICAL or HIGH findings
         run: |
           n=$(jq '[.Results[]?.Misconfigurations[]? | select(.Severity=="HIGH" or .Severity=="CRITICAL")] | length' trivy.json)
           echo "CRITICAL/HIGH findings: $n"
           [ "$n" -eq 0 ]
 
-  # ---------- P4: plan and policies ----------
+  # P4: plan and policies 
   plan:
     runs-on: ubuntu-latest
     steps:
@@ -131,16 +125,13 @@ jobs:
         id: emu
         uses: xSAVIKx/run-aws-emulator@v1
 
-      # The emulator needs three changes that are made on the CI copy only.
-      # The code in the repository stays as it is.
       # 1. The credentials written in the provider (T1) are removed.
       - name: Remove the credentials of the provider (CI copy only)
         working-directory: terraform
         run: sed -i -E '/^\s*(access_key|secret_key)\s*=/d' main.tf
 
       # 2. The provider is pointed to the emulator.
-      # 3. The emulator has no Ubuntu image, so the AMI lookup is disabled
-      #    and the instance gets a fixed AMI id. No policy reads the AMI.
+      # 3. The emulator has no Ubuntu image, so the AMI lookup is disabled and the instance gets a fixed AMI id so no policy reads the AMI.
       - name: Emulator settings (CI copy only)
         working-directory: terraform
         run: |
@@ -196,8 +187,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      # If the plan failed there is nothing to evaluate. The job fails
-      # (a skipped job would count as passed in the branch ruleset).
+
       - name: Check that the plan exists
         run: |
           if [ "${{ needs.plan.result }}" != "success" ]; then
@@ -224,7 +214,7 @@ jobs:
           name: report-conftest
           path: conftest-results.json
 
-  # ---------- Report: it only reads what the other jobs produced ----------
+  # Report
   report:
     needs:
       - p1-checkov-secret-detection
@@ -365,7 +355,7 @@ jobs:
             review-report.md
             reports
 
-      - name: Publicar el report a la PR
+      - name: Publish the report in the pull request
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
